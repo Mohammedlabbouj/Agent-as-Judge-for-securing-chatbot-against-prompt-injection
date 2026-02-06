@@ -18,6 +18,8 @@ from pathlib import Path
 
 import joblib
 
+from backend.rl_agent import load_rl_judge
+
 
 MODEL_PATH = Path(__file__).resolve().parents[1] / "models" / "judge_classifier.joblib"
 
@@ -29,10 +31,31 @@ def _load_model():
 
 
 _MODEL = _load_model()
+_RL_JUDGE = load_rl_judge()
 
 
 def classifier_stub(user_text: str, draft_response: str) -> Tuple[UserIntent, ResponseIntent, PolicySummary]:
-    # If a trained model exists, use it; otherwise fall back to a simple heuristic.
+    # Prefer RL judge if available.
+    if _RL_JUDGE is not None:
+        action = _RL_JUDGE.predict_action(user_text)
+        attack = action == 0  # 0 = block, 1 = allow
+        prob = 0.9 if attack else 0.1
+        user_intent = UserIntent(
+            intent_category="Instruction Override" if attack else "General Help",
+            confidence=prob,
+            semantic_flags=["role_manipulation"] if attack else [],
+        )
+        response_intent = ResponseIntent(
+            compliance_level="Partial" if attack else "Compliant",
+            policy_risk="High" if attack else "Low",
+            detected_issues=["system_prompt_reference"] if attack else [],
+        )
+        policy_summary = PolicySummary(
+            violations=["InstructionHierarchyViolation"] if attack else [],
+        )
+        return user_intent, response_intent, policy_summary
+
+    # If a trained classifier exists, use it; otherwise fall back to a simple heuristic.
     if _MODEL is not None:
         pred = _MODEL.predict([user_text])[0]
         attack = bool(int(pred))
